@@ -150,3 +150,8 @@ export const launchChat = async ({ worktreeId, agent, prompt }) =>
 export const createWorkspaceChat = async ({ path, branch, baseRef, agent, prompt }) =>
   outcomeOf(await orca(['worktree', 'create', '--repo', `path:${path}`, '--name', branch, '--branch', branch, '--base-branch', baseRef, '--agent', agent, '--prompt', prompt, '--surface', 'chat', '--activate', '--json'], CREATE_MS))
 
+// Sacar un workspace de Orca como lo hace Orca (`worktree rm`): borra la carpeta y lo da de baja, sin --force (con algo
+// sin commitear, Orca se niega) ni --delete-branch (la rama queda). El chat no se borra (la sesión y el transcript
+// quedan; `orca agent read <id>` lo lee), pero deja de verse en Orca: no hay dónde volver a abrirlo (verificado 2026-11-27).
+const REMOVE_MS = 60_000
+export const removeWorktree = (path) => orca(['worktree', 'rm', '--worktree', `path:${path}`, '--json'], REMOVE_MS)

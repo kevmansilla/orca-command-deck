@@ -109,8 +109,10 @@ const orcaFalso = {
   focus: async (t) => { if (t === 'term_b2') throw new Error('stale'); enfocadas.push(t) },
   activate: async (id) => activados.push(id),
   launchChat: async (o) => { chats.push(o); return { surface: 'chat', sessionId: 'aaaaaaaa-0000-0000-0000-000000000001' } },
-  createWorkspaceChat: async (o) => { creados.push(o); return { surface: 'terminal', sessionId: null } }
+  createWorkspaceChat: async (o) => { creados.push(o); return { surface: 'terminal', sessionId: null } },
+  removeWorktree: async (path) => { sacados.push(path); if (path.endsWith('falla')) throw new Error('tiene cambios') }
 }
+const sacados = []
 const chats = []
 const creados = []
 // Un Jira inventado: cuenta las consultas y guarda lo que se le pidió.
@@ -297,6 +299,13 @@ try {
   check('reconoce el worktree que es un workspace de Orca (y el de afuera no)', deOrca?.orcaWorkspace === true && conOrca.find((r) => r.key === join(tmp, 'wt-real')).orcaWorkspace === false && conOrca.find((r) => r.key === 'app').orcaWorkspace === false)
   const [codigoOrca, borrarOrca] = await call('/api/run', { repo: deOrca.key, command: 'wt-remove' })
   check('no borra por git un workspace de Orca (se llevaría su conversación)', codigoOrca === 400 && /workspace de Orca/.test(borrarOrca.error) && opened.length === antesOrca && existsSync(join(tmp, 'orca-ws', 'app-orca')))
+  const [codigoRm, rm] = await call('/api/orca-rm', { repo: deOrca.key })
+  check('un workspace de Orca lo saca Orca (orca worktree rm), no git', codigoRm === 200 && rm.ok === true && sacados.at(-1) === deOrca.key && opened.length === antesOrca)
+  check('orca-rm no saca el checkout principal ni un worktree que no es de Orca', (await call('/api/orca-rm', { repo: 'app' }))[0] === 400 && (await call('/api/orca-rm', { repo: join(tmp, 'wt-real') }))[0] === 400 && sacados.length === 1)
+  sh(repo, 'git', 'worktree', 'add', '-q', '-b', 'rama-falla', join(tmp, 'orca-ws', 'falla'), 'HEAD')
+  await call('/api/repos?fresh=1')
+  const [codigoFalla, falla] = await call('/api/orca-rm', { repo: join(tmp, 'orca-ws', 'falla') })
+  check('si Orca no lo puede sacar, dice por qué', codigoFalla === 400 && /Orca no lo pudo sacar: tiene cambios/.test(falla.error))
   const { isOrcaWorkspace, commandProblem } = await import('./server.mjs')
   check('un workspace que Orca lista cuenta aunque esté fuera de su carpeta', isOrcaWorkspace('/x/y/', '/w', new Set(['/x/y'])) && !isOrcaWorkspace('/w2/a', '/w') && isOrcaWorkspace('/w/a', '/w') && !isOrcaWorkspace('/w', '/w'))
   sh(repo, 'git', 'config', 'alias.wt', `!bash ${join(tmp, 'no-existe.sh')}`)

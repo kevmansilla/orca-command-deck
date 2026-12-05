@@ -8,7 +8,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
-import { activateWorktree, createWorkspaceChat, focusTerminal, launchChat, openSessions, openTerminal, worktrees as orcaWorktrees } from './orca-tab.mjs'
+import { activateWorktree, createWorkspaceChat, focusTerminal, launchChat, openSessions, openTerminal, removeWorktree, worktrees as orcaWorktrees } from './orca-tab.mjs'
 import { appendTrail, applyTransition, harnessStateFor, HARNESS_STATES, withIndexState, withUsState, BLOCKER_FILES, blockerIn, branchFor, defaultHidden, DONE_DAYS, DONE_MAX, doneStatuses, fetchMyIssues, fetchProjectStatuses, fetchTransitions, fillPrompt, hiddenFrom, jiraConfig, jiraRows, jiraSections, jiraTargets, pushedIn, rememberStart, sameName, sessionsOf, trailLine, TRANSITION_ID_RE, visibleRows } from './jira.mjs'
 import { buildSnapshot, isTerminal } from './pitwall.mjs'
 import { cachePath } from './state.mjs'
@@ -283,7 +283,7 @@ export function isOrcaWorkspace(path, dir, live = new Set()) {
   return live.has(clean) || (!!dir && clean.startsWith(dir + sep))
 }
 
-export const ORCA_WORKSPACE_REASON = 'Es un workspace de Orca: borrarlo por git se lleva también su conversación. Cerralo o archivalo desde Orca.'
+export const ORCA_WORKSPACE_REASON = 'Es un workspace de Orca: no se borra por git. Borralo con el botón, que lo saca Orca (orca worktree rm), o desde Orca.'
 
 // Si el programa que corre un comando configurado existe en esta máquina. Un alias de git que llama a un script
 // (`!bash ~/.config/git/x.sh`) cuenta solo si el script está. Devuelve null si anda, o el porqué si no.
@@ -840,7 +840,7 @@ function botDirs() {
   })
 }
 
-const ORCA = { worktrees: orcaWorktrees, sessions: openSessions, bots: botDirs, focus: focusTerminal, activate: activateWorktree, launchChat, createWorkspaceChat }
+const ORCA = { worktrees: orcaWorktrees, sessions: openSessions, bots: botDirs, focus: focusTerminal, activate: activateWorktree, launchChat, createWorkspaceChat, removeWorktree }
 
 export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTerminal, orca = ORCA, jiraFetch = fetch, startsFile = cachePath('jira-arranques.json') } = {}) {
   const token = process.env.MRG_TOKEN ?? randomBytes(32).toString('base64url')
@@ -1113,14 +1113,29 @@ export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTermi
 
   // Un workspace de Orca no se borra por git: Orca sacaría el workspace y con él la conversación. Se mira la carpeta de
   // workspaces y, además, la lista viva de Orca (un workspace puede estar en otro lado).
-  async function refuseOrcaWorkspace(item) {
-    let live = new Set()
+  async function orcaLive() {
     try {
-      live = new Set((await orca.worktrees()).map((w) => String(w.path ?? '').replace(/\/+$/, '')))
+      return new Set((await orca.worktrees()).map((w) => String(w.path ?? '').replace(/\/+$/, '')))
     } catch {
-      // Orca no respondió: queda la carpeta de workspaces.
+      return new Set() // Orca no respondió: queda la carpeta de workspaces.
     }
-    if (isOrcaWorkspace(item.path, orcaWorkspaceDir(), live)) throw new ActionError(ORCA_WORKSPACE_REASON)
+  }
+  async function refuseOrcaWorkspace(item) {
+    if (isOrcaWorkspace(item.path, orcaWorkspaceDir(), await orcaLive())) throw new ActionError(ORCA_WORKSPACE_REASON)
+  }
+
+  // Borrar un workspace de Orca: lo saca Orca (`orca worktree rm`), nunca git. Solo un worktree (no el checkout
+  // principal) que Orca lista o que está en su carpeta. El chat deja de verse en Orca; el panel lo avisa antes.
+  async function removeOrcaWorkspace(item) {
+    if (!item.worktreeOf) throw new ActionError('Solo se borra un worktree, no el checkout principal.')
+    if (!isOrcaWorkspace(item.path, orcaWorkspaceDir(), await orcaLive())) throw new ActionError('No es un workspace de Orca.')
+    try {
+      await orca.removeWorktree(item.path)
+    } catch (e) {
+      throw new ActionError(`Orca no lo pudo sacar: ${e.message}`)
+    }
+    summaries.delete(item.key)
+    return { ok: true }
   }
 
   // Vence la consulta pero conserva changedAt: si no, todos los repos pasarían a contar como activos.
@@ -1241,6 +1256,7 @@ export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTermi
     if (url.pathname === '/api/jira-new') return reply(res, 200, await jiraNewWorkspace(body))
     if (url.pathname === '/api/jira-transition') return reply(res, 200, await jiraTransition(body))
     const item = repoOf(body.repo)
+    if (url.pathname === '/api/orca-rm') return reply(res, 200, await inOrder(item.key, () => removeOrcaWorkspace(item)))
     if (url.pathname === '/api/run') {
       if (body.command === 'wt-remove') await refuseOrcaWorkspace(item)
       const { title, command } = await terminalCommand(item, body)

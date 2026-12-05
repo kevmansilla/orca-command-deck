@@ -442,9 +442,10 @@ function runInTerminal(r, command, extra) {
     return send('/api/run', Object.assign({ repo: r.key, command: command }, extra || {})).catch(function (e) { toast(e.message) })
   })
 }
-// Un merge desde el worktree de un ticket termina ofreciendo borrar el worktree; si es un workspace de Orca, eso se lleva
-// la conversación. El aviso va antes de abrir la terminal.
-var ORCA_WORKSPACE_WARN = 'Es un workspace de Orca: si al final te ofrece borrar el worktree, respondé que no. Borrarlo se lleva la conversación de Orca; cerralo o archivalo desde Orca.'
+// Un merge desde el worktree de un ticket termina ofreciendo borrar el worktree. En un workspace de Orca lo saca Orca
+// (orca worktree rm) y su chat deja de verse en Orca: no se borra, pero no hay dónde volver a abrirlo (2026-11-27).
+var ORCA_CHAT_GONE = 'Su chat deja de verse en Orca: no se borra (queda legible con orca agent read y en el transcript), pero no hay dónde volver a abrirlo.'
+var ORCA_WORKSPACE_WARN = 'Es un workspace de Orca: si al final decís que sí a borrar el worktree, lo saca Orca (orca worktree rm). ' + ORCA_CHAT_GONE
 function commandClick(r, c) {
   var orcaWs = c.warn && r.orcaWorkspace
   if (!c.warn || (!r.deploys && !orcaWs)) return runInTerminal(r, c.id)
@@ -476,12 +477,17 @@ function newWorktreeDialog(r) {
 }
 function removeWorktreeDialog(r) {
   var dirty = r.staged.length + r.changes.length
-  // Un workspace de Orca no se borra desde acá: Orca sacaría el workspace y, con él, su conversación.
+  // Un workspace de Orca no se borra por git: lo saca Orca (orca worktree rm), como desde su barra lateral.
   if (r.orcaWorkspace) {
-    return dialog('Es un workspace de Orca', [
-      { warn: true, text: 'Este worktree es un workspace de Orca, con su conversación. Borrarlo por git hace que Orca lo saque y se pierda el chat.' },
-      { text: 'Cerralo o archivalo desde Orca (la barra lateral de workspaces). La rama queda igual.' }
-    ], [fileItem(r.name)], [{ label: 'Entendido', safe: true }])
+    var lines = [
+      { warn: true, text: 'Es un workspace de Orca: lo saca Orca (orca worktree rm), que borra la carpeta y lo da de baja. ' + ORCA_CHAT_GONE },
+      { text: 'La rama queda.' + (r.detached ? '' : ' (' + r.branch + ')') }
+    ]
+    if (dirty) lines.splice(1, 0, { warn: true, text: 'Tiene ' + dirty + ' cambio(s) sin commitear: Orca no lo va a sacar hasta que los resuelvas.' })
+    return dialog('Borrar workspace de Orca', lines, [fileItem(r.name)], [
+      { label: 'Cancelar', safe: true },
+      { label: 'Borrar', kind: 'danger', run: function () { removeOrcaWorkspace(r) } }
+    ])
   }
   if (!r.detached) {
     return dialog('Borrar worktree', [{ text: 'Se abre una terminal con tu comando. Si hay cambios sin commitear, se frena ahí.' }], [fileItem(r.branch)], [
@@ -497,8 +503,17 @@ function removeWorktreeDialog(r) {
     { label: dirty ? 'Borrar con los cambios' : 'Borrar', kind: 'danger', run: function () { runInTerminal(r, 'wt-remove', dirty ? { force: true } : null) } }
   ])
 }
+function removeOrcaWorkspace(r) {
+  return whileBusy(r.key, 'Sacando el workspace de Orca', function () {
+    return send('/api/orca-rm', { repo: r.key }).then(function () {
+      toast('Workspace sacado de Orca. La rama queda.', true)
+      delete logs[r.key]
+      return load(true)
+    }).catch(function (e) { toast(e.message) })
+  })
+}
 // El botón de borrar: en un worktree con el comando configurado andando; detached también si el comando no está, porque
-// va por git worktree remove; y en un workspace de Orca, para explicar por qué no. Sin comando que ande, no aparece.
+// va por git worktree remove; y en un workspace de Orca, que lo saca Orca. Sin comando que ande, no aparece.
 function canRemove(r) {
   if (!r.worktreeOf) return false
   return r.orcaWorkspace || r.canRemoveWorktree || (r.detached && !!r.worktreeProblem)
@@ -515,7 +530,7 @@ function moreActions(r, wrap) {
   r.commands.filter(function (c) { return c.urgent }).forEach(function (c) { add(c.label, c.hint, function () { commandClick(r, c) }, ' on') })
   r.commands.filter(function (c) { return !c.urgent }).forEach(function (c) { add(c.label, c.hint, function () { commandClick(r, c) }) })
   if (r.canCreateWorktree && !r.worktreeOf) add('Nuevo worktree', 'Otra carpeta del repo, en su propia rama', function () { newWorktreeDialog(r) })
-  if (canRemove(r)) add('Borrar worktree', r.orcaWorkspace ? 'Es un workspace de Orca: se cierra desde Orca' : 'Borra la carpeta; la rama queda', function () { removeWorktreeDialog(r) })
+  if (canRemove(r)) add('Borrar worktree', r.orcaWorkspace ? 'Workspace de Orca: lo saca Orca; su chat deja de verse' : 'Borra la carpeta; la rama queda', function () { removeWorktreeDialog(r) })
   if (row.firstChild) wrap.appendChild(row)
 }
 function discardDialog(r, f) {
@@ -651,7 +666,7 @@ function repoView(r) {
   tools.appendChild(iconBtn('fetch', 'Fetch', function () { act(r.key, 'fetch', null, 'Fetch listo') }))
   if (r.upstream) tools.appendChild(iconBtn('pull', 'Pull (solo fast-forward)', function () { act(r.key, 'pull', null, 'Pull listo') }))
   if (!r.protected) tools.appendChild(iconBtn('push', 'Push de esta rama', function () { pushDialog(r) }))
-  if (canRemove(r)) tools.appendChild(iconBtn('trash', r.orcaWorkspace ? 'Workspace de Orca: se cierra desde Orca' : 'Borrar worktree', function () { removeWorktreeDialog(r) }))
+  if (canRemove(r)) tools.appendChild(iconBtn('trash', r.orcaWorkspace ? 'Borrar workspace de Orca (su chat deja de verse)' : 'Borrar worktree', function () { removeWorktreeDialog(r) }))
   h.appendChild(tools)
   if (busy[r.key]) {
     var doing = el('span', 'doing')
