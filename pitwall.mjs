@@ -134,6 +134,7 @@ export function chatNotices(prev, snapshot, now, after = 0) {
       at: now,
       state: row.state,
       bot,
+      name: row.title,
       title: `${row.title} ${what}`,
       where: row.project === row.workspace ? row.project : `${row.project} › ${row.workspace}`,
       body: row.lastMessage ?? null,

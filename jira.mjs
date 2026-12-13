@@ -33,9 +33,24 @@ const DONE_CATEGORY = 'done'
 const DONE_FALLBACK = 'Done'
 // Los estados fijos del harness (flujos/tickets.md §3.2).
 export const HARNESS_STATES = ['nuevo', 'planificado', 'en-progreso', 'en-review', 'en-correccion', 'listo-para-probar', 'listo-para-deploy', 'desplegado', 'bloqueado', 'descartado']
-// Qué estado del harness toma el ticket cuando se lo mueve en Jira desde el panel. Solo los que no dejan dudas: «Done» no
-// dice si se desplegó y verificó, y «Bloqueados» pide anotar el porqué. Se cambia con `jira.harnessStates` en policy.json.
-export const DEFAULT_HARNESS_STATES = { 'In Progress': 'en-progreso', Testing: 'listo-para-probar' }
+// Qué estado del harness toma el ticket cuando se lo mueve en Jira desde el panel. «Cerrar» es pasarlo a Testing, y en el
+// harness eso es `desplegado` (flujos/tickets.md §3.6). «Done» lo da por bueno una persona y «Bloqueados» pide anotar el
+// porqué: no van por defecto. Se cambia con `jira.harnessStates` en policy.json.
+export const DEFAULT_HARNESS_STATES = { 'In Progress': 'en-progreso', Testing: 'desplegado' }
+
+const PRUEBA_US_RE = /^\*\*Prueba en producci[oó]n:\*\*\s*(.+(?:\n(?!\s*$|\*\*)[^\n]+)*)/m
+const PRUEBA_ROADMAP_RE = /^\s*(?:[-*]\s*)?\u{1F6A7}\s*Bloqueado por:\s*prueba\b/mu
+const PRUEBA_MAX = 160
+
+// Desplegado no es probado (flujos/tickets.md §3.2): si el US.md tiene «Prueba en producción» y el roadmap todavía no
+// tiene su 🚧, la línea a agregar; si no, null. El caso sale del US.md, en una frase.
+export function pruebaLine(us, roadmap) {
+  const m = PRUEBA_US_RE.exec(us ?? '')
+  if (!m || PRUEBA_ROADMAP_RE.test(roadmap ?? '')) return null
+  let caso = m[1].replace(/\s+/g, ' ').trim()
+  if (caso.length > PRUEBA_MAX) caso = caso.slice(0, PRUEBA_MAX - 1).replace(/\s+\S*$/, '') + '…'
+  return `\u{1F6A7} Bloqueado por: prueba — ${caso}`
+}
 // Las marcas que leen los scripts del harness en roadmap.md (⛔ ✅ 🚧 ↪): un nombre de estado no puede imitarlas.
 const HARNESS_MARKS_RE = /[\u26D4\u2705\u{1F6A7}\u21AA]/gu
 

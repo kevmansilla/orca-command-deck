@@ -132,7 +132,77 @@ function deliver(orca, notice) {
     await paintStatusBar(orca)
     if ((await orca.storage.get(NOTIFY_KEY)) === false) return
     const body = [notice.where, notice.body].filter(Boolean).join(' · ')
+    const args = notifyArgs(notice, body)
+    if (await desktopNotify(args, 'notify-send', actionOf(notice))) return
+    // Un notify-send sin botones (-A) falla al arrancar: el aviso sale igual, sin el botón.
+    if (args.includes('-A') && await desktopNotify(notifyArgs(notice, body, { action: false }))) return
     await orca.host.call('notifications.show', { title: notice.title, body: body || undefined })
+  })
+}
+
+// El aviso de escritorio con el mismo formato que los de Kevinito (notify-send, urgencia crítica: en KDE sale con la
+// barra de color y el nombre del bot arriba). notifications.show de Orca solo acepta título y texto, y le antepone
+// "local.command-deck:". Si notify-send no está o falla, deliver cae a notifications.show.
+export const NOTIFY_BODY_MAX = 300
+export const NOTIFY_SUMMARY_MAX = 120
+const clip = (text, max) => text && text.length > max ? `${text.slice(0, max - 1)}…` : text
+// Los de Jira llevan el título del ticket arriba ("Ticket nuevo: CRED-1 · Título") y la descripción sola abajo, porque
+// KDE muestra el cuerpo con alto fijo; y, si hay link, el botón "Abrir en Jira".
+export function notifyArgs(notice, body, { action = true } = {}) {
+  const app = notice.bot && notice.name ? notice.name : 'Command Deck'
+  const summary = notice.jira && notice.where ? clip(`${notice.title} · ${notice.where}`, NOTIFY_SUMMARY_MAX) : notice.title
+  const text = clip(notice.jira ? notice.body : body, NOTIFY_BODY_MAX)
+  const actions = action && notice.jira && notice.url ? ['-A', `${JIRA_ACTION}=Abrir en Jira`] : []
+  return ['-a', app, '-u', 'critical', ...actions, '--', summary, ...(text ? [text] : [])]
+}
+
+export const JIRA_ACTION = 'abrir'
+// Qué hace el botón del aviso: abrir el ticket en el navegador.
+function actionOf(notice) {
+  if (!notice.jira || !notice.url) return null
+  return (name) => {
+    if (name !== JIRA_ACTION) return
+    try {
+      spawn('xdg-open', [notice.url], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref()
+    } catch {}
+  }
+}
+
+// Con botones (-A), notify-send queda vivo hasta que se cierra el aviso e imprime el botón elegido. Cuenta como
+// mostrado si sigue vivo pasado ACTION_GRACE_MS (o si salió bien); un error al arrancar devuelve false. No espera el
+// clic: el botón llega después por onAction. Si nadie lo cierra, se corta a la hora.
+export const ACTION_GRACE_MS = 1000
+export const ACTION_MAX_MS = 60 * 60 * 1000
+export function desktopNotify(args, cmd = 'notify-send', onAction = null, { grace = ACTION_GRACE_MS, max = ACTION_MAX_MS } = {}) {
+  const waits = args.includes('-A')
+  return new Promise((resolve) => {
+    let child
+    try {
+      child = spawn(cmd, args, { stdio: ['ignore', waits ? 'pipe' : 'ignore', 'ignore'] })
+    } catch {
+      return resolve(false)
+    }
+    let settled = false
+    const settle = (value) => { if (!settled) { settled = true; resolve(value) } }
+    let out = ''
+    if (waits) child.stdout.on('data', (d) => { out += d })
+    const timer = setTimeout(() => {
+      if (waits) return settle(true)
+      child.kill()
+      settle(false)
+    }, waits ? grace : 5000)
+    const cap = waits ? setTimeout(() => child.kill(), max) : null
+    cap?.unref?.()
+    const done = () => { clearTimeout(timer); if (cap) clearTimeout(cap) }
+    child.on('error', () => { done(); settle(false) })
+    child.on('exit', (code) => {
+      done()
+      const name = out.trim()
+      if (code === 0 && name && onAction) {
+        try { onAction(name) } catch {}
+      }
+      settle(code === 0)
+    })
   })
 }
 
@@ -217,7 +287,7 @@ function watchJira(orca) {
         // Uno que te asignan directo en un estado oculto (Testing) no avisa: tampoco se ve.
         const t = data.issues.find((x) => x.key === key)
         if (!t) continue
-        await deliver(orca, { id: `jira|${key}|${now}`, at: now, state: 'jira', jira: true, bot: false, title: `Ticket nuevo: ${key}`, where: t.title, body: t.brief, path: null, terminalId: null })
+        await deliver(orca, { id: `jira|${key}|${now}`, at: now, state: 'jira', jira: true, bot: false, title: `Ticket nuevo: ${key}`, where: t.title, body: t.brief, url: t.url ?? null, path: null, terminalId: null })
       }
     } catch (e) {
       orca.log(`no pude mirar Jira: ${e.message}`)

@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { activateWorktree, createWorkspaceChat, focusTerminal, launchChat, listAutomations, openSessions, openTerminal, removeWorktree, setAutomation, worktrees as orcaWorktrees } from './orca-tab.mjs'
 import { alertasConfig, describePlan, desktopNotify, isIgnored, readChoices, resolveAlertas, seed, seedPlan, siblingsOf, writeChoices } from './alertas.mjs'
-import { appendTrail, applyTransition, harnessStateFor, HARNESS_STATES, withIndexState, withUsState, BLOCKER_FILES, blockerIn, branchFor, defaultHidden, DONE_DAYS, DONE_MAX, doneStatuses, fetchMyIssues, fetchProjectStatuses, fetchTransitions, fillPrompt, hiddenFrom, jiraConfig, jiraRows, jiraSections, jiraTargets, pushedIn, rememberStart, sameName, sessionsOf, trailLine, TRANSITION_ID_RE, visibleRows } from './jira.mjs'
+import { appendTrail, applyTransition, harnessStateFor, HARNESS_STATES, pruebaLine, withIndexState, withUsState, BLOCKER_FILES, blockerIn, branchFor, defaultHidden, DONE_DAYS, DONE_MAX, doneStatuses, fetchMyIssues, fetchProjectStatuses, fetchTransitions, fillPrompt, hiddenFrom, jiraConfig, jiraRows, jiraSections, jiraTargets, pushedIn, rememberStart, sameName, sessionsOf, trailLine, TRANSITION_ID_RE, visibleRows } from './jira.mjs'
 import { buildSnapshot, isTerminal } from './pitwall.mjs'
 import { cachePath } from './state.mjs'
 
@@ -409,6 +409,11 @@ function writeHarnessState(dir, key, to, map) {
       const text = readText(file)
       const updated = text == null ? null : next(text)
       if (updated != null) { writeFileSync(file, updated); changed = true }
+    }
+    // Desplegado no es probado: si el US.md pide prueba en producción, queda su 🚧 en el roadmap hasta que se haga.
+    if (state === 'desplegado') {
+      const line = pruebaLine(readText(join(folder, 'US.md')), readText(join(folder, 'roadmap.md')))
+      if (line && appendTrail(folder, line)) changed = true
     }
     return changed ? { stateWrite: 'ok', harnessState: state } : { stateWrite: 'none' }
   } catch (e) {
