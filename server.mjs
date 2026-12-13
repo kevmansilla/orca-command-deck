@@ -9,7 +9,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { activateWorktree, createWorkspaceChat, focusTerminal, launchChat, listAutomations, openSessions, openTerminal, removeWorktree, setAutomation, worktrees as orcaWorktrees } from './orca-tab.mjs'
-import { alertasConfig, describePlan, desktopNotify, isIgnored, readChoices, resolveAlertas, seed, seedPlan, siblingsOf, writeChoices } from './alertas.mjs'
+import { alertasConfig, describePlan, desktopNotify, isIgnored, overall, readChoices, resolveAlertas, seed, seedPlan, siblingsOf, writeChoices } from './alertas.mjs'
 import { appendTrail, applyTransition, harnessStateFor, HARNESS_STATES, pruebaLine, withIndexState, withUsState, BLOCKER_FILES, blockerIn, branchFor, defaultHidden, DONE_DAYS, DONE_MAX, doneStatuses, fetchMyIssues, fetchProjectStatuses, fetchTransitions, fillPrompt, hiddenFrom, jiraConfig, jiraRows, jiraSections, jiraTargets, pushedIn, rememberStart, sameName, sessionsOf, trailLine, TRANSITION_ID_RE, visibleRows } from './jira.mjs'
 import { buildSnapshot, isTerminal } from './pitwall.mjs'
 import { cachePath } from './state.mjs'
@@ -897,14 +897,55 @@ export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTermi
       return { name, status: 'missing', ignored: missing.find((x) => x.name === name)?.ignored ?? 0 }
     })
     const found = rows.filter((r) => r.status === 'ok')
-    return { host: hostname(), seedHours: cfg.seedHours, rows, on: found.filter((r) => r.enabled).length, total: found.length, ambiguous: ambiguous.length }
+    return { host: hostname(), seedHours: cfg.seedHours, rows, on: found.filter((r) => r.enabled).length, total: found.length, overall: overall(items), ambiguous: ambiguous.length }
+  }
+
+  // Prende o apaga una automatización ya resuelta. Al prender, siembra antes si lo que sabe esta compu es viejo. Es el
+  // único camino que toca Orca: lo usan el switch de cada una y el general. `short` es para el aviso de escritorio.
+  async function switchItem(s, i, on) {
+    if (!!i.auto.enabled === on) return { name: i.name, ok: true, changed: false, text: on ? 'Ya estaba prendida.' : 'Ya estaba apagada.' }
+    let text = ''
+    let short = ''
+    let seeded = false
+    let failed = null
+    if (on) {
+      // Antes de prender: si lo que sabe esta compu es viejo, el precheck re-avisaría lo que la otra ya avisó.
+      const plan = seedPlan(i, s.cfg, Date.now(), undefined, siblingsOf(i, s.items))
+      if (plan.seed) {
+        try {
+          const dir = seed(plan.files, s.cfg)
+          text = `Sembré ${plan.files.join(', ')} (lo que sabía era de hace ${plan.ageHours} h): no re-avisa lo viejo. Lo anterior quedó en ${dir}.`
+          short = `sembré lo viejo (de hace ${plan.ageHours} h)`
+          seeded = true
+        } catch (e) {
+          failed = `No la prendí: no pude sembrar (${e.message}).`
+        }
+      } else {
+        text = describePlan(plan, s.cfg.seedHours)
+        short = plan.reason === 'reciente' ? 'sin sembrar (estado reciente)' : plan.reason === 'sin-estado' ? 'el precheck siembra solo' : 'sin sembrar'
+      }
+    }
+    if (!failed) {
+      try {
+        await orca.setAutomation(i.auto.id, on)
+      } catch (e) {
+        failed = `${text} No pude ${on ? 'prenderla' : 'apagarla'}: ${e.message}`.trim()
+      }
+    }
+    if (failed) return { name: i.name, ok: false, changed: false, text: failed }
+    return { name: i.name, ok: true, changed: true, seeded, short, text: `${on ? 'Prendida.' : 'Apagada.'} ${text}`.trim() }
+  }
+
+  // Un clic de más no debe dejarte sin una alerta: apagar exige la confirmación del diálogo.
+  function checkSwitchBody(body) {
+    if (typeof body.on !== 'boolean') throw new ActionError('Pedido inválido.')
+    if (!body.on && body.confirm !== true) throw new ActionError('Para apagar una alerta hace falta confirmar.')
   }
 
   // Prende o apaga UNA automatización de la lista (por nombre).
   async function alertasSwitch(body) {
-    if (typeof body.on !== 'boolean' || typeof body.name !== 'string') throw new ActionError('Pedido inválido.')
-    // Un clic de más no debe dejarte sin una alerta: apagar exige la confirmación del diálogo.
-    if (!body.on && body.confirm !== true) throw new ActionError('Para apagar una alerta hace falta confirmar.')
+    checkSwitchBody(body)
+    if (typeof body.name !== 'string') throw new ActionError('Pedido inválido.')
     const s = await alertasState()
     if (!s.cfg.automations.some((a) => a.name === body.name)) throw new ActionError('Esa automatización no está en la lista de alertas.')
     const amb = s.ambiguous.find((a) => a.name === body.name)
@@ -912,38 +953,35 @@ export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTermi
     const i = s.items.find((x) => x.name === body.name)
     if (!i) throw new ActionError(`No encontré «${body.name}» en esta compu.`)
     if (isIgnored(i.auto.id, s.cfg)) throw new ActionError('Esa es la vieja: no se prende nunca.') // resolveAlertas ya la saca; segunda red
-    let done
-    if (!!i.auto.enabled === body.on) {
-      done = { name: i.name, ok: true, changed: false, text: body.on ? 'Ya estaba prendida.' : 'Ya estaba apagada.' }
-    } else {
-      let text = ''
-      let short = ''
-      let failed = null
-      if (body.on) {
-        // Antes de prender: si lo que sabe esta compu es viejo, el precheck re-avisaría lo que la otra ya avisó.
-        const plan = seedPlan(i, s.cfg, Date.now(), undefined, siblingsOf(i, s.items))
-        if (plan.seed) {
-          try {
-            const dir = seed(plan.files, s.cfg)
-            text = `Sembré ${plan.files.join(', ')} (lo que sabía era de hace ${plan.ageHours} h): no re-avisa lo viejo. Lo anterior quedó en ${dir}.`
-            short = `sembré lo viejo (de hace ${plan.ageHours} h)`
-          } catch (e) {
-            failed = `No la prendí: no pude sembrar (${e.message}).`
-          }
-        } else {
-          text = describePlan(plan, s.cfg.seedHours)
-          short = plan.reason === 'reciente' ? 'sin sembrar (estado reciente)' : plan.reason === 'sin-estado' ? 'el precheck siembra solo' : 'sin sembrar'
-        }
-      }
-      if (!failed) {
-        try {
-          await orca.setAutomation(i.auto.id, body.on)
-        } catch (e) {
-          failed = `${text} No pude ${body.on ? 'prenderla' : 'apagarla'}: ${e.message}`.trim()
-        }
-      }
-      done = failed ? { name: i.name, ok: false, changed: false, text: failed } : { name: i.name, ok: true, changed: true, text: `${body.on ? 'Prendida.' : 'Apagada.'} ${text}`.trim() }
-      if (!failed) await notify(s.cfg.notify, `Alerta ${body.on ? 'prendida' : 'apagada'} en ${hostname()}`, i.name + (short ? `: ${short}` : ''))
+    const { short, seeded, ...done } = await switchItem(s, i, body.on)
+    if (done.changed) await notify(s.cfg.notify, `Alerta ${body.on ? 'prendida' : 'apagada'} en ${hostname()}`, i.name + (short ? `: ${short}` : ''))
+    return { ...alertasView(await alertasState()), done }
+  }
+
+  // El switch general: prende o apaga TODAS las de la lista que esta compu tiene resueltas, de a una y por el mismo
+  // camino que el switch de cada una. Las de nombre repetido sin elegir y las que no están acá se saltean.
+  async function alertasSwitchAll(body) {
+    checkSwitchBody(body)
+    const s = await alertasState()
+    const results = []
+    for (const i of s.items) {
+      if (isIgnored(i.auto.id, s.cfg)) continue // resolveAlertas ya la saca; segunda red
+      const { short, ...r } = await switchItem(s, i, body.on)
+      results.push(r)
+    }
+    const skipped = { ambiguous: s.ambiguous.map((a) => a.name), missing: s.missing.map((a) => a.name) }
+    const changed = results.filter((r) => r.changed)
+    const failed = results.filter((r) => !r.ok)
+    const seededN = changed.filter((r) => r.seeded).length
+    const verb = body.on ? 'prendí' : 'apagué'
+    const parts = [changed.length ? `${verb[0].toUpperCase() + verb.slice(1)} ${changed.length}${seededN ? ` (sembré ${seededN})` : ''}.` : `Ya estaban todas ${body.on ? 'prendidas' : 'apagadas'}.`]
+    if (failed.length) parts.push(`No pude con ${failed.map((r) => `«${r.name}»`).join(', ')}.`)
+    if (skipped.ambiguous.length) parts.push(`Salteé por nombre repetido sin elegir: ${skipped.ambiguous.map((n) => `«${n}»`).join(', ')}.`)
+    if (skipped.missing.length) parts.push(`Salteé porque no están en esta compu: ${skipped.missing.map((n) => `«${n}»`).join(', ')}.`)
+    const done = { name: null, all: true, ok: !failed.length, changed: changed.length > 0, text: parts.join(' '), results, skipped }
+    if (changed.length) {
+      const skippedN = skipped.ambiguous.length + skipped.missing.length
+      await notify(s.cfg.notify, `Alertas ${body.on ? 'prendidas' : 'apagadas'} en ${hostname()}`, `${changed.length} ${body.on ? 'prendidas' : 'apagadas'}${seededN ? `, ${seededN} sembradas` : ''}${failed.length ? `, ${failed.length} fallaron` : ''}${skippedN ? `; salteé ${skippedN}` : ''}`)
     }
     return { ...alertasView(await alertasState()), done }
   }
@@ -1357,6 +1395,7 @@ export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTermi
     }
     if (url.pathname === '/api/alertas') return reply(res, 200, await alertasSwitch(body))
     if (url.pathname === '/api/alertas-elegir') return reply(res, 200, await alertasChoose(body))
+    if (url.pathname === '/api/alertas-todas') return reply(res, 200, await alertasSwitchAll(body))
     if (url.pathname === '/api/jira-chat') return reply(res, 200, await jiraChat(body))
     if (url.pathname === '/api/jira-open') return reply(res, 200, await jiraOpen(body))
     if (url.pathname === '/api/jira-new') return reply(res, 200, await jiraNewWorkspace(body))
