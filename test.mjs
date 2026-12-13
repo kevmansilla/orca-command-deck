@@ -567,7 +567,9 @@ try {
     const { alertasConfig, resolveAlertas, seedPlan, siblingsOf } = await import('./alertas.mjs')
     const NOMBRE = 'Diagnostico de alertas crediweb'
     const cfg0 = alertasConfig({ stateDir: '/x' })
-    check('alertas: por defecto, las 8 de Telegram (sin las de chat), con el estado de cada una y la vieja de la framework ignorada', cfg0.automations.length === 8 && cfg0.automations[0].name === NOMBRE && cfg0.automations[0].state.includes('alerta-watermark') && !cfg0.automations.some((a) => /Daily|Ian|Jira|Trabas|Cloudflare/.test(a.name)) && cfg0.ignoreIds.includes('360b0864'))
+    check('alertas: por defecto, las 13 de Kevinito (Telegram y chat), con el estado de cada una y la vieja de la framework ignorada', cfg0.automations.length === 13 && cfg0.automations[0].name === NOMBRE && cfg0.automations[0].state.includes('alerta-watermark') && ['Daily del equipo', 'Trabas de negocio', 'Chequeo de Cloudflare (semanal)'].every((n) => cfg0.automations.some((a) => a.name === n)) && cfg0.ignoreIds.includes('360b0864'))
+    const trabas = cfg0.automations.find((a) => a.name === 'Trabas de negocio')
+    check('alertas: las de cada 5 min arrancan con de-turno: no siembran y dicen por qué', !trabas.state.length && /de-turno/.test(seedPlan({ ...trabas, auto: {} }, cfg0).note) && seedPlan({ ...trabas, auto: {} }, cfg0).reason === 'no-hace-falta')
     const pac = cfg0.automations.find((a) => a.name.startsWith('Pacioli'))
     check('alertas: Pacioli no siembra y dice por qué', !seedPlan({ ...pac, auto: { lastRunAt: 1 } }, cfg0).seed && /git|pacioli/i.test(seedPlan({ ...pac, auto: {} }, cfg0).note))
     const dos = [{ id: '360b0864-vieja', name: NOMBRE, enabled: false }, { id: '1583059e-nueva', name: NOMBRE, enabled: true }]
@@ -601,7 +603,7 @@ try {
       { id: '360b0864-vieja', name: NOMBRE, enabled: false, lastRunAt: 1 },
       { id: '1583059e-nueva', name: NOMBRE, enabled: false, lastRunAt: Date.now() - 30 * 3600_000 },
       { id: 'dddd4444-res', name: 'Aviso de resoluciones', enabled: true, lastRunAt: Date.now() - 60_000 },
-      { id: 'bbbb2222-otra', name: 'Daily del equipo', enabled: true }
+      { id: 'bbbb2222-otra', name: 'Otra automatización', enabled: true }
     ]
     const ediciones = []
     const avisos = []
@@ -622,7 +624,7 @@ try {
     try {
       const [cA, vA] = await callA('/api/alertas')
       const diag = fila(vA, NOMBRE)
-      check('/api/alertas: una fila por automatización de la lista, en orden, con el resumen 1/2', cA === 200 && vA.rows.length === 8 && vA.rows[0].name === NOMBRE && vA.on === 1 && vA.total === 2 && fila(vA, 'Chequeo de Tailscale').status === 'missing')
+      check('/api/alertas: una fila por automatización de la lista, en orden, con el resumen 1/2', cA === 200 && vA.rows.length === 13 && vA.overall === 'mixed' && vA.rows[0].name === NOMBRE && vA.on === 1 && vA.total === 2 && fila(vA, 'Chequeo de Tailscale').status === 'missing')
       check('/api/alertas: el diagnóstico apagado, con la nueva elegida y el plan de sembrar', diag.status === 'ok' && !diag.enabled && diag.id === '1583059e-nueva' && diag.plan.seed && /siembro/.test(diag.plan.text))
       check('/api/alertas guarda la elegida de esta compu en la caché', JSON.stringify(JSON.parse(readFileSync(elegidas, 'utf8'))).includes('1583059e-nueva'))
       const [cOn, on] = await callA('/api/alertas', { name: NOMBRE, on: true })
@@ -634,7 +636,7 @@ try {
       check('apagar sin confirmar se rechaza y no toca nada', cSin === 400 && ediciones.length === 1)
       const [cOff, off] = await callA('/api/alertas', { name: 'Aviso de resoluciones', on: false, confirm: true })
       check('apagar una con confirmación apaga solo esa y avisa', cOff === 200 && !fila(off, 'Aviso de resoluciones').enabled && fila(off, NOMBRE).enabled && ediciones.length === 2 && ediciones[1][0] === 'dddd4444-res' && avisos.length === 2 && /apagada/.test(avisos[1][0]))
-      const [cFuera] = await callA('/api/alertas', { name: 'Daily del equipo', on: false, confirm: true })
+      const [cFuera] = await callA('/api/alertas', { name: 'Otra automatización', on: false, confirm: true })
       check('una automatización fuera de la lista no se toca', cFuera === 400 && ediciones.length === 2)
       autos.push({ id: 'cccc3333-dup', name: NOMBRE, enabled: false })
       writeFileSync(elegidas, '{}')
@@ -644,6 +646,41 @@ try {
       const [cMal] = await callA('/api/alertas-elegir', { name: NOMBRE, id: '360b0864-vieja' })
       const [cBien, bien] = await callA('/api/alertas-elegir', { name: NOMBRE, id: 'cccc3333-dup' })
       check('elegir: la vieja no es opción; otra sí, y queda guardada', cMal === 400 && cBien === 200 && fila(bien, NOMBRE).id === 'cccc3333-dup' && !bien.ambiguous)
+
+      // El switch general. Se suman las dos del vigía apagadas con estado viejo compartido y dos «Trabas» sin elegir.
+      const viejoMs = Date.now() - 50 * 3600_000
+      autos.push(
+        { id: 'eeee5555-vdom', name: 'Vigia de versiones (domingo)', enabled: false, lastRunAt: viejoMs },
+        { id: 'ffff6666-vlun', name: 'Vigia de versiones (lun-vie)', enabled: false, lastRunAt: viejoMs },
+        { id: 'abab7777-tr1', name: 'Trabas de negocio', enabled: false },
+        { id: 'cdcd8888-tr2', name: 'Trabas de negocio', enabled: true }
+      )
+      writeFileSync(join(estado, 'vigia-versiones.json'), '{}')
+      utimesSync(join(estado, 'vigia-versiones.json'), viejo, viejo)
+      const [, vOff] = await callA('/api/alertas')
+      check('todas: con todas apagadas, el estado general es off (las ambiguas no cuentan)', vOff.overall === 'off' && vOff.on === 0 && vOff.total === 4 && fila(vOff, 'Trabas de negocio').status === 'ambiguous')
+      const edAntes = ediciones.length
+      const avAntes = avisos.length
+      const [cT1, t1] = await callA('/api/alertas-todas', { on: true })
+      const nuevas = ediciones.slice(edAntes)
+      check('todas: prender prende las 4 resueltas y nada más', cT1 === 200 && t1.overall === 'on' && t1.on === 4 && nuevas.length === 4 && nuevas.every(([, on]) => on) && !nuevas.some(([id]) => /tr[12]|vieja/.test(id)) && autos.find((a) => a.id === 'abab7777-tr1').enabled === false)
+      check('todas: siembra por el mismo camino que una (el vigía viejo se siembra una vez, el hermano ya no)', !existsSync(join(estado, 'vigia-versiones.json')) && readdirSync(join(estado, 'command-deck')).some((d) => existsSync(join(estado, 'command-deck', d, 'vigia-versiones.json'))) && t1.done.results.filter((r) => r.seeded).length === 1 && /sembré 1/.test(t1.done.text))
+      check('todas: el panel dice qué salteó (ambigua y las que no están) y avisa una sola vez', t1.done.skipped.ambiguous.join() === 'Trabas de negocio' && t1.done.skipped.missing.includes('Chequeo de Tailscale') && /Trabas de negocio/.test(t1.done.text) && /no están en esta compu/.test(t1.done.text) && avisos.length === avAntes + 1 && /prendidas/.test(avisos.at(-1)[0]))
+      const [, t1b] = await callA('/api/alertas-todas', { on: true })
+      check('todas: prender con todas ya prendidas no toca nada', !t1b.done.changed && ediciones.length === edAntes + 4 && /Ya estaban todas prendidas/.test(t1b.done.text))
+      await callA('/api/alertas', { name: 'Aviso de resoluciones', on: false, confirm: true })
+      const [, vMix] = await callA('/api/alertas')
+      const edMix = ediciones.length
+      const [cT2, t2] = await callA('/api/alertas-todas', { on: true })
+      check('todas: con mezcla el estado es mixed, y el clic prende solo la que faltaba', vMix.overall === 'mixed' && vMix.on === 3 && cT2 === 200 && t2.overall === 'on' && ediciones.length === edMix + 1 && ediciones.at(-1)[0] === 'dddd4444-res' && ediciones.at(-1)[1] === true)
+      const edOn = ediciones.length
+      const [cT3] = await callA('/api/alertas-todas', { on: false })
+      check('todas: apagar sin confirmar se rechaza y no toca nada', cT3 === 400 && ediciones.length === edOn)
+      const [cT4, t4] = await callA('/api/alertas-todas', { on: false, confirm: true })
+      const apagadas = ediciones.slice(edOn)
+      check('todas: apagar con confirmación apaga las 4, saltea las ambiguas y deja la general en off', cT4 === 200 && t4.overall === 'off' && apagadas.length === 4 && apagadas.every(([, on]) => !on) && autos.find((a) => a.id === 'cdcd8888-tr2').enabled === true && t4.done.skipped.ambiguous.join() === 'Trabas de negocio')
+      const [cT5] = await callA('/api/alertas-todas', { on: 'si' })
+      check('todas: un pedido sin on booleano se rechaza', cT5 === 400 && ediciones.length === edOn + 4)
     } finally {
       srv.close()
       writeFileSync(process.env.MRG_POLICY_FILE, policyAntes)

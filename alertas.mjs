@@ -1,4 +1,4 @@
-// «Alertas en esta compu»: prender o apagar, a mano y en esta compu sola, las automatizaciones de Orca que avisan
+// «Alertas en esta compu»: prender o apagar, a mano y en esta compu sola, las automatizaciones de Orca del bot Kevinito
 // (Kevin las corre en la framework o en la thinkpad, nunca en las dos). Las compus no se hablan: todo es local.
 // Las automatizaciones se buscan por nombre (los ids cambian de una compu a otra); con nombres repetidos, el id elegido
 // se guarda por compu en la caché, que no viaja con la migración.
@@ -19,6 +19,7 @@ const HOUR = 3_600_000
 // Una automatización que no está acá ni trae `state` en la config se prende sin sembrar (y el panel lo dice).
 const PACIOLI = { state: [], note: 'Su estado viaja en el repo pacioli (lo sincroniza antes de correr): no hace falta sembrar.' }
 const VIGIA = { state: ['vigia-versiones.json'] }
+const DE_TURNO = { state: [], note: 'Corre cada 5 min y arranca con de-turno: no hace falta sembrar.' }
 export const KNOWN = {
   'Diagnostico de alertas crediweb': { state: ['alerta-watermark', 'alerta-watermark-ff-capital'] },
   'Aviso de resoluciones': { state: ['resoluciones-avisadas.txt'] },
@@ -27,10 +28,13 @@ export const KNOWN = {
   'Pacioli: contraste con Sisgen (mar-sab)': PACIOLI,
   'Pacioli: contraste con Sisgen, repaso': PACIOLI,
   'Pacioli: revisión semanal de normas': PACIOLI,
-  'Chequeo de Tailscale': { state: [], note: 'Sembrar no le sirve: con estado viejo, a lo sumo repite el «verificado» semanal.' }
+  'Chequeo de Tailscale': { state: [], note: 'Sembrar no le sirve: con estado viejo, a lo sumo repite el «verificado» semanal.' },
+  'Ian te dejo algo en el harness': DE_TURNO,
+  'Ian te asignó un ticket en Jira': DE_TURNO,
+  'Trabas de negocio': DE_TURNO
 }
 
-// Las que avisan por Telegram. Las que avisan por chat (Daily, Ian, Jira, Trabas, Cloudflare) no van.
+// Todas las automatizaciones del bot Kevinito que corren en una sola compu, avisen por Telegram o por chat.
 export const DEFAULT_ALERTAS = {
   automations: [
     'Diagnostico de alertas crediweb',
@@ -40,7 +44,12 @@ export const DEFAULT_ALERTAS = {
     'Vigia de versiones (domingo)',
     'Vigia de versiones (lun-vie)',
     'Chequeo de Tailscale',
-    'Aviso de resoluciones'
+    'Aviso de resoluciones',
+    'Ian te dejo algo en el harness',
+    'Ian te asignó un ticket en Jira',
+    'Trabas de negocio',
+    'Daily del equipo',
+    'Chequeo de Cloudflare (semanal)'
   ],
   // La vieja de la framework, deshabilitada a propósito: no se prende nunca (prefijo del id).
   ignoreIds: ['360b0864'],

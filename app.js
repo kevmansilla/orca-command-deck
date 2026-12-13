@@ -1654,15 +1654,16 @@ function setupNotifyToggle() {
     store(NOTIFY_KEY, on)
   }
 }
-// «Alertas en esta compu»: las automatizaciones que avisan por Telegram, cada una con su switch, prendidas en esta compu
-// o en la otra, a mano. El botón del encabezado es el resumen («🚨 alertas 1/8») y abre el desplegable. El servidor las
-// lee con `orca automations list` y las cambia con `edit`, de a una.
+// «Alertas en esta compu»: las automatizaciones del bot Kevinito, cada una con su switch, prendidas en esta compu o en la
+// otra, a mano; arriba, un switch general para todas. El botón del encabezado es el resumen («🚨 alertas 1/8») y abre el
+// desplegable. El servidor las lee con `orca automations list` y las cambia con `edit`, de a una.
 var ALERTAS_POLL_MS = 120000
 var alertas = null
 var alertasError = ''
 var alertasMenu = null
 var alertasBusy = {}
 var alertasNote = {}
+var ALERTAS_ALL = '\u0000todas' // clave de alertasBusy/alertasNote del switch general: no choca con un nombre
 function paintAlertas() {
   var b = document.getElementById('alertas')
   if (!alertas && !alertasError) { b.hidden = true; return }
@@ -1716,6 +1717,7 @@ function fillAlertasMenu() {
   m.appendChild(head)
   if (alertasError) m.appendChild(el('div', 'arow-sub warn', alertasError))
   if (!alertas) { if (!alertasError) m.appendChild(el('div', 'arow-sub', 'Cargando…')); return }
+  m.appendChild(alertasAllRow())
   alertas.rows.forEach(function (r) {
     var row = el('div', 'arow' + (r.status === 'ok' ? '' : ' off'))
     var txt = el('div', 'atext')
@@ -1728,7 +1730,7 @@ function fillAlertasMenu() {
       sw.setAttribute('aria-checked', String(r.enabled))
       sw.setAttribute('aria-label', r.name)
       sw.title = r.enabled ? 'Prendida. Clic para apagar (pide confirmación).' : 'Apagada. Clic para prender en esta compu.'
-      sw.disabled = !!alertasBusy[r.name]
+      sw.disabled = !!alertasBusy[r.name] || !!alertasBusy[ALERTAS_ALL]
       sw.onclick = function () { r.enabled ? confirmAlertaOff(r) : switchAlerta(r, true) }
       row.appendChild(sw)
     } else if (r.status === 'ambiguous') {
@@ -1737,6 +1739,62 @@ function fillAlertasMenu() {
       row.appendChild(pick)
     }
     m.appendChild(row)
+  })
+}
+function alertasAllSub() {
+  if (alertasNote[ALERTAS_ALL]) return alertasNote[ALERTAS_ALL]
+  var skip = alertas.rows.filter(function (r) { return r.status !== 'ok' }).length
+  var txt = alertas.total ? alertas.on + ' de ' + alertas.total + ' prendidas.' : 'Ninguna está en esta compu.'
+  return skip ? txt + ' Se saltean ' + skip + ' (nombre repetido sin elegir o no están acá).' : txt
+}
+// El switch general: con todas prendidas, apaga todas (pide confirmación); si no, prende todas, con mezcla también.
+function alertasAllRow() {
+  var state = alertas.overall // on, off, mixed o none: lo calcula el servidor con las que esta compu tiene resueltas
+  var row = el('div', 'arow aall' + (state === 'none' ? ' off' : ''))
+  var txt = el('div', 'atext')
+  txt.appendChild(el('div', 'aname', 'Todas'))
+  txt.appendChild(el('div', 'arow-sub', alertasAllSub()))
+  row.appendChild(txt)
+  var sw = el('button', 'switch' + (state === 'on' ? ' on' : state === 'mixed' ? ' mixed' : ''))
+  sw.setAttribute('role', 'switch')
+  sw.setAttribute('aria-checked', state === 'on' ? 'true' : state === 'mixed' ? 'mixed' : 'false')
+  sw.setAttribute('aria-label', 'Todas las alertas')
+  sw.title = state === 'on' ? 'Todas prendidas. Clic para apagarlas todas (pide confirmación).' : state === 'mixed' ? 'Algunas prendidas. Clic para prenderlas todas en esta compu.' : 'Todas apagadas. Clic para prenderlas todas en esta compu.'
+  sw.disabled = state === 'none' || Object.keys(alertasBusy).length > 0
+  sw.onclick = function () { state === 'on' ? confirmAlertasAllOff() : switchAlertasAll(true) }
+  row.appendChild(sw)
+  return row
+}
+function confirmAlertasAllOff() {
+  dialog('¿Apagar todas las alertas en ' + alertas.host + '?', [
+    { text: 'Las ' + alertas.total + ' dejan de correr en esta compu. Si la otra no las tiene prendidas, esos avisos no salen de ningún lado.', warn: true }
+  ], [], [
+    { label: 'Apagar todas', kind: 'danger', run: function () { switchAlertasAll(false) } },
+    { label: 'Cancelar', safe: true }
+  ])
+}
+function switchAlertasAll(on) {
+  alertasBusy[ALERTAS_ALL] = true
+  alertasNote[ALERTAS_ALL] = on ? 'Prendiendo todas…' : 'Apagando todas…'
+  paintAlertas()
+  send('/api/alertas-todas', { on: on, confirm: !on }).then(function (j) {
+    alertas = j
+    alertasError = ''
+    delete alertasBusy[ALERTAS_ALL]
+    alertasNote[ALERTAS_ALL] = (j.done.ok ? '' : '⚠ ') + j.done.text
+    j.done.results.forEach(function (r) { if (!r.ok || r.changed) alertasNote[r.name] = (r.ok ? '' : '⚠ ') + r.text })
+    setTimeout(function () {
+      delete alertasNote[ALERTAS_ALL]
+      j.done.results.forEach(function (r) { delete alertasNote[r.name] })
+      if (alertasMenu) fillAlertasMenu()
+    }, 15000)
+    paintAlertas()
+    toast(j.done.text, j.done.ok)
+  }, function (e) {
+    delete alertasBusy[ALERTAS_ALL]
+    delete alertasNote[ALERTAS_ALL]
+    loadAlertas()
+    toast(e.message || 'No pude cambiarlas.')
   })
 }
 function chooseAlerta(r) {
@@ -1756,7 +1814,7 @@ function chooseAlerta(r) {
 // Un clic de más no debe dejarte sin una alerta: apagar pide confirmación, con «Cancelar» de foco.
 function confirmAlertaOff(r) {
   dialog('¿Apagar «' + r.name + '» en ' + alertas.host + '?', [
-    { text: 'Deja de correr en esta compu. Si la otra no la tiene prendida, ese aviso de Telegram no sale de ningún lado.', warn: true }
+    { text: 'Deja de correr en esta compu. Si la otra no la tiene prendida, ese aviso no sale de ningún lado.', warn: true }
   ], [], [
     { label: 'Apagar', kind: 'danger', run: function () { switchAlerta(r, false) } },
     { label: 'Cancelar', safe: true }
