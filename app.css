@@ -55,10 +55,33 @@ svg { display:block; flex:none; }
 .brand { display:flex; align-items:center; gap:8px; font:700 12px var(--mono); letter-spacing:.14em; color:var(--fg); }
 .logo { width:20px; height:20px; border-radius:5px; display:grid; place-items:center; background:var(--primary); color:var(--on-primary); font:800 11px var(--mono); letter-spacing:0; }
 .right { display:flex; align-items:center; gap:10px; min-width:0; }
-.bell { height:20px; padding:0 7px; border:1px solid var(--line); border-radius:10px; background:none; color:var(--muted); font:10px var(--mono); cursor:pointer; }
+.bell { flex:none; white-space:nowrap; height:20px; padding:0 7px; border:1px solid var(--line); border-radius:10px; background:none; color:var(--muted); font:10px var(--mono); cursor:pointer; }
 .bell:hover { background:var(--hover); color:var(--fg); }
 .zoom { display:flex; gap:3px; }
 .bell.on { color:var(--c-waiting); border-color:color-mix(in srgb, var(--c-waiting) 45%, transparent); }
+/* Panel angosto: se va el nombre y el reloj (quedan el logo y el punto de «en vivo») antes que cortar las píldoras. */
+@media (max-width: 440px) { .brand .bname, #live > span:last-child { display:none; } }
+#alertas.si { color:var(--c-done); border-color:color-mix(in srgb, var(--c-done) 45%, transparent); }
+#alertas.no { color:var(--faint); }
+#alertas.ojo { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
+#amenu { position:fixed; z-index:15; top:36px; right:8px; width:min(380px, calc(100% - 16px)); max-height:calc(100vh - 48px); overflow:auto; padding:6px; background:var(--orca-popover, var(--card)); color:var(--orca-popover-foreground, var(--fg)); border:1px solid var(--line); border-radius:var(--radius); box-shadow:0 8px 24px #0006; }
+#amenu .ah { display:flex; flex-direction:column; gap:2px; padding:4px 6px 8px; border-bottom:1px solid var(--line); margin-bottom:4px; font-size:12px; }
+#amenu .ah span { font-size:11px; color:var(--muted); }
+.arow { display:flex; align-items:center; gap:10px; padding:6px; border-radius:6px; }
+.arow:hover { background:var(--hover); }
+.arow.off .aname { color:var(--muted); }
+.atext { flex:1; min-width:0; }
+.aname { font-size:12px; color:var(--fg); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.arow-sub { font-size:11px; color:var(--faint); overflow-wrap:anywhere; }
+.arow-sub.warn { color:var(--warn); padding:4px 6px; }
+.switch { flex:none; position:relative; width:30px; height:16px; padding:0; border:1px solid var(--line); border-radius:8px; background:var(--hover); cursor:pointer; }
+.switch::after { content:''; position:absolute; top:2px; left:2px; width:10px; height:10px; border-radius:50%; background:var(--muted); transition:left .15s; }
+.switch.on { background:color-mix(in srgb, var(--c-done) 35%, transparent); border-color:var(--c-done); }
+.switch.on::after { left:16px; background:var(--c-done); }
+.switch:disabled { opacity:.5; cursor:progress; }
+#amenu button.primary { flex:none; height:22px; padding:0 8px; font-size:11px; }
+.dlg li.alt { display:flex; align-items:center; gap:8px; white-space:normal; }
+.dlg li.alt > :first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .live { font:10px var(--mono); color:var(--muted); display:flex; align-items:center; gap:6px; white-space:nowrap; min-width:0; }
 .live span:last-child { overflow:hidden; text-overflow:ellipsis; }
 .pdot { width:7px; height:7px; border-radius:50%; background:var(--c); flex:none; display:inline-block; }

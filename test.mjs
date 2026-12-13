@@ -1,6 +1,6 @@
 // Prueba las acciones de la app contra un repo descartable en una carpeta temporal. No toca los repos reales.
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -535,6 +535,93 @@ try {
   const jCaido = await rCaido.json()
   caido.close()
   check('jira: si Jira rechaza, el panel recibe el error sin el token y sin romperse', rCaido.status === 200 && jCaido.enabled && jCaido.issues.length === 0 && /401/.test(jCaido.error) && !JSON.stringify(jCaido).includes('token-de-prueba'))
+  // «Alertas en esta compu»: contra automatizaciones falsas y un estado del harness en la carpeta temporal.
+  {
+    const { alertasConfig, resolveAlertas, seedPlan, siblingsOf } = await import('./alertas.mjs')
+    const NOMBRE = 'Diagnostico de alertas crediweb'
+    const cfg0 = alertasConfig({ stateDir: '/x' })
+    check('alertas: por defecto, las 8 de Telegram (sin las de chat), con el estado de cada una y la vieja de la framework ignorada', cfg0.automations.length === 8 && cfg0.automations[0].name === NOMBRE && cfg0.automations[0].state.includes('alerta-watermark') && !cfg0.automations.some((a) => /Daily|Ian|Jira|Trabas|Cloudflare/.test(a.name)) && cfg0.ignoreIds.includes('360b0864'))
+    const pac = cfg0.automations.find((a) => a.name.startsWith('Pacioli'))
+    check('alertas: Pacioli no siembra y dice por qué', !seedPlan({ ...pac, auto: { lastRunAt: 1 } }, cfg0).seed && /git|pacioli/i.test(seedPlan({ ...pac, auto: {} }, cfg0).note))
+    const dos = [{ id: '360b0864-vieja', name: NOMBRE, enabled: false }, { id: '1583059e-nueva', name: NOMBRE, enabled: true }]
+    const r1 = resolveAlertas(dos, cfg0, {})
+    check('alertas: con dos del mismo nombre, la ignorada no cuenta y queda la otra, para recordar', r1.items.length === 1 && r1.items[0].auto.id === '1583059e-nueva' && r1.items[0].remember && !r1.ambiguous.length)
+    const tres = [...dos, { id: 'aaaa1111-otra', name: NOMBRE, enabled: false }]
+    check('alertas: con dos candidatas y nada elegido, pide elegir; con lo elegido, usa eso', resolveAlertas(tres, cfg0, {}).ambiguous[0]?.candidates.length === 2 && resolveAlertas(tres, cfg0, { [NOMBRE]: 'aaaa1111-otra' }).items[0]?.auto.id === 'aaaa1111-otra')
+    check('alertas: aunque la elegida guardada sea la vieja, no se usa', resolveAlertas(dos, cfg0, { [NOMBRE]: '360b0864-vieja' }).items[0].auto.id === '1583059e-nueva')
+    check('alertas: si solo está la vieja, falta (y dice que había una ignorada)', resolveAlertas(dos.slice(0, 1), cfg0, {}).missing[0]?.ignored === 1)
+
+    const estado = join(tmp, 'estado-harness')
+    mkdirSync(estado, { recursive: true })
+    const wm = join(estado, 'alerta-watermark')
+    writeFileSync(wm, '42')
+    const viejo = (Date.now() - 30 * 3600_000) / 1000
+    utimesSync(wm, viejo, viejo)
+    const item = { name: NOMBRE, state: ['alerta-watermark', 'alerta-watermark-ff-capital'], auto: { lastRunAt: Date.now() - 30 * 3600_000 } }
+    const cfgT = alertasConfig({ stateDir: estado })
+    const p1 = seedPlan(item, cfgT)
+    check('alertas: estado de hace 30 h → sembrar solo lo que existe', p1.seed && p1.files.join() === 'alerta-watermark' && p1.ageHours === 30)
+    check('alertas: si la automatización corrió hace poco, no siembra', !seedPlan({ ...item, auto: { lastRunAt: Date.now() - 600_000 } }, cfgT).seed)
+
+    // Las dos del vigía comparten estado: si una corrió hace poco acá, prender la otra no siembra.
+    const vd = { name: 'Vigia de versiones (domingo)', state: ['vigia-versiones.json'], auto: { lastRunAt: Date.now() - 50 * 3600_000 } }
+    const vl = { name: 'Vigia de versiones (lun-vie)', state: ['vigia-versiones.json'], auto: { lastRunAt: Date.now() - 600_000 } }
+    writeFileSync(join(estado, 'vigia-versiones.json'), '{}')
+    utimesSync(join(estado, 'vigia-versiones.json'), viejo, viejo)
+    check('alertas: el vigía del domingo no siembra si el de lun-vie corrió hace poco en esta compu', seedPlan(vd, cfgT).seed && !seedPlan(vd, cfgT, Date.now(), undefined, siblingsOf(vd, [vd, vl])).seed)
+
+    const autos = [
+      { id: '360b0864-vieja', name: NOMBRE, enabled: false, lastRunAt: 1 },
+      { id: '1583059e-nueva', name: NOMBRE, enabled: false, lastRunAt: Date.now() - 30 * 3600_000 },
+      { id: 'dddd4444-res', name: 'Aviso de resoluciones', enabled: true, lastRunAt: Date.now() - 60_000 },
+      { id: 'bbbb2222-otra', name: 'Daily del equipo', enabled: true }
+    ]
+    const ediciones = []
+    const avisos = []
+    const orcaAlertas = {
+      ...orcaFalso,
+      listAutomations: async () => autos.map((a) => ({ ...a })),
+      setAutomation: async (id, on) => { ediciones.push([id, on]); autos.find((a) => a.id === id).enabled = on }
+    }
+    const policyAntes = readFileSync(process.env.MRG_POLICY_FILE, 'utf8')
+    writeFileSync(process.env.MRG_POLICY_FILE, JSON.stringify({ ...JSON.parse(policyAntes), alertas: { stateDir: estado } }))
+    const elegidas = join(tmp, 'alertas-elegidas.json')
+    const srv = await startServer({ orca: orcaAlertas, choicesFile: elegidas, notify: async (script, title, body) => { avisos.push([title, body]) } })
+    const callA = async (path, body) => {
+      const r = await fetch(`http://127.0.0.1:${srv.port}${path}`, { method: body ? 'POST' : 'GET', headers: { 'X-Token': srv.token, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })
+      return [r.status, await r.json()]
+    }
+    const fila = (v, name) => v.rows.find((r) => r.name === name)
+    try {
+      const [cA, vA] = await callA('/api/alertas')
+      const diag = fila(vA, NOMBRE)
+      check('/api/alertas: una fila por automatización de la lista, en orden, con el resumen 1/2', cA === 200 && vA.rows.length === 8 && vA.rows[0].name === NOMBRE && vA.on === 1 && vA.total === 2 && fila(vA, 'Chequeo de Tailscale').status === 'missing')
+      check('/api/alertas: el diagnóstico apagado, con la nueva elegida y el plan de sembrar', diag.status === 'ok' && !diag.enabled && diag.id === '1583059e-nueva' && diag.plan.seed && /siembro/.test(diag.plan.text))
+      check('/api/alertas guarda la elegida de esta compu en la caché', JSON.stringify(JSON.parse(readFileSync(elegidas, 'utf8'))).includes('1583059e-nueva'))
+      const [cOn, on] = await callA('/api/alertas', { name: NOMBRE, on: true })
+      const sembrados = readdirSync(join(estado, 'command-deck'))
+      check('prender una: siembra antes (saca el watermark viejo) y prende solo esa', cOn === 200 && fila(on, NOMBRE).enabled && on.on === 2 && ediciones.length === 1 && ediciones[0][0] === '1583059e-nueva' && ediciones[0][1] === true && !existsSync(wm) && sembrados.length === 1 && existsSync(join(estado, 'command-deck', sembrados[0], 'alerta-watermark')))
+      check('prender una: el resultado dice qué hizo y avisa en el escritorio', /Sembré alerta-watermark/.test(on.done.text) && avisos.length === 1 && /prendida/.test(avisos[0][0]) && /sembré lo viejo/.test(avisos[0][1]))
+      check('prender una: la vieja sigue apagada', autos[0].enabled === false)
+      const [cSin] = await callA('/api/alertas', { name: 'Aviso de resoluciones', on: false })
+      check('apagar sin confirmar se rechaza y no toca nada', cSin === 400 && ediciones.length === 1)
+      const [cOff, off] = await callA('/api/alertas', { name: 'Aviso de resoluciones', on: false, confirm: true })
+      check('apagar una con confirmación apaga solo esa y avisa', cOff === 200 && !fila(off, 'Aviso de resoluciones').enabled && fila(off, NOMBRE).enabled && ediciones.length === 2 && ediciones[1][0] === 'dddd4444-res' && avisos.length === 2 && /apagada/.test(avisos[1][0]))
+      const [cFuera] = await callA('/api/alertas', { name: 'Daily del equipo', on: false, confirm: true })
+      check('una automatización fuera de la lista no se toca', cFuera === 400 && ediciones.length === 2)
+      autos.push({ id: 'cccc3333-dup', name: NOMBRE, enabled: false })
+      writeFileSync(elegidas, '{}')
+      const [cAmb, amb] = await callA('/api/alertas', { name: NOMBRE, on: false, confirm: true })
+      const [, vAmb] = await callA('/api/alertas')
+      check('con nombres repetidos sin elegir, el switch devuelve 409 con las candidatas y no toca nada', cAmb === 409 && amb.ambiguous[0].candidates.length === 2 && ediciones.length === 2 && fila(vAmb, NOMBRE).status === 'ambiguous' && vAmb.ambiguous === 1)
+      const [cMal] = await callA('/api/alertas-elegir', { name: NOMBRE, id: '360b0864-vieja' })
+      const [cBien, bien] = await callA('/api/alertas-elegir', { name: NOMBRE, id: 'cccc3333-dup' })
+      check('elegir: la vieja no es opción; otra sí, y queda guardada', cMal === 400 && cBien === 200 && fila(bien, NOMBRE).id === 'cccc3333-dup' && !bien.ambiguous)
+    } finally {
+      srv.close()
+      writeFileSync(process.env.MRG_POLICY_FILE, policyAntes)
+    }
+  }
   // El panel corre app.js entero de una: una función que se llama y no existe corta todo lo que viene después (pasó
   // con loadNotices: la pestaña Git quedaba vacía). Cada llamada a un nombre suelto tiene que estar declarada.
   const appSrc = readFileSync(new URL('./app.js', import.meta.url), 'utf8').replace(/\/\/.*$/gm, '').replace(/'(?:[^'\\\n]|\\.)*'/g, "''").replace(/\/(?![*/])(?:[^/\\\n]|\\.)+\/[gimsuy]*/g, '0')
