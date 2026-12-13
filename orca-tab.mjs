@@ -155,3 +155,16 @@ export const createWorkspaceChat = async ({ path, branch, baseRef, agent, prompt
 // quedan; `orca agent read <id>` lo lee), pero deja de verse en Orca: no hay dónde volver a abrirlo (verificado 2026-11-27).
 const REMOVE_MS = 60_000
 export const removeWorktree = (path) => orca(['worktree', 'rm', '--worktree', `path:${path}`, '--json'], REMOVE_MS)
+
+// «Alertas en esta compu»: las automatizaciones de Orca de esta compu, y prender o apagar una. Siempre la CLI local:
+// nada de --environment ni --pairing-code (las compus no se hablan).
+const AUTOMATIONS_MS = 30_000
+const AUTOMATION_ID_RE = /^[0-9a-f-]{8,64}$/i
+export async function listAutomations() {
+  const data = JSON.parse(await orca(['automations', 'list', '--json'], AUTOMATIONS_MS))
+  return data?.result?.automations ?? []
+}
+export function setAutomation(id, enabled) {
+  if (!AUTOMATION_ID_RE.test(String(id))) return Promise.reject(new Error('Id de automatización inválido.'))
+  return orca(['automations', 'edit', String(id), enabled ? '--enabled' : '--disabled', '--json'], AUTOMATIONS_MS)
+}

@@ -125,6 +125,26 @@ Con `"jira"` en `policy.json` aparece la pestaña **Jira**: los tickets del proy
 - `tickets` (opcional) es una carpeta con una subcarpeta por ticket (`ABC-12-algo/`). De ahí sale el estado del desarrollo (`- **Estado:**` de `US.md`, o su fila en `INDEX.md`): «listo para deploy», «deployado» (también si `deploy.md` dice `ejecutado`) o el estado que tenga. Una línea `⛔ Decisión de negocio: …` en `roadmap.md` o `US.md` marca el ticket con ⛔.
 - **Arrancar**, en un ticket sin workspace: elegís uno de los workspaces abiertos en Orca, agrupados como en su barra lateral (con cuántos agentes tiene cada uno), y se abre ahí un chat nativo de Orca con el primer mensaje, sin crear ramas ni tocar git. Al final de cada proyecto está «＋ workspace nuevo»: muestra la rama nueva (`ABC-12-<título>`), de qué base sale (`origin/<base>`, con las mismas reglas de protección de arriba) y el primer mensaje, y al confirmar Orca crea el workspace con el chat. Usa la CLI de Orca (`orca agent launch` y `orca worktree create`, con `--surface chat`), porque la API de plugins no deja elegir chat. El agente es `agent` (por defecto `claude`). No commitea ni pushea nada.
 
+## Alertas en esta compu
+
+Para quien corre las mismas automatizaciones de Orca en dos compus y quiere cada una prendida en una sola: el botón del encabezado resume cuántas están prendidas en esta compu (`🚨 alertas 3/8`, `💤 alertas 0/8`) y abre un desplegable con una fila por automatización: nombre, cuándo corrió y un switch. Cada una es independiente. Cada compu se maneja a mano y sola: las compus no se hablan. Lee `orca automations list --json` y cambia con `orca automations edit <id> --enabled|--disabled`.
+
+```json
+"alertas": {
+  "automations": ["Diagnostico de alertas crediweb", "Aviso de resoluciones"],
+  "ignoreIds": ["360b0864"],
+  "seedHours": 2,
+  "stateDir": "~/.local/state/harness",
+  "notify": "~/.orca/bots/new-bot/bin/avisar-escritorio"
+}
+```
+
+- Sin `automations`, la lista son las que avisan por Telegram: Diagnostico de alertas crediweb, las tres de Pacioli, las dos del Vigía de versiones, Chequeo de Tailscale y Aviso de resoluciones (`DEFAULT_ALERTAS` en `alertas.mjs`). Las que avisan por chat no van. El resto de los valores de arriba son los por defecto.
+- Se buscan por **nombre** (los ids cambian de una compu a otra). `automations` acepta también `{ "name": …, "state": ["archivo", …], "note": "…" }`.
+- Con dos del mismo nombre: las de `ignoreIds` (prefijo del id) no se prenden nunca; si igual quedan dos, la fila pide elegir. La elegida se guarda por compu en `~/.cache/orca-multi-repo-git/alertas-elegidas.json`, que no viaja con la migración.
+- **Sembrar al prender:** si lo que sabe esta compu (la última corrida acá de esa automatización o de las que comparten su estado, o el último cambio de sus archivos) tiene más de `seedHours` horas, antes de prender saca sus archivos de estado de `stateDir` a `stateDir/command-deck/sembrado-<fecha>/`. Sin ellos, el precheck siembra y calla. Diagnóstico: `alerta-watermark` y `alerta-watermark-ff-capital`; resoluciones: `resoluciones-avisadas.txt`; Vigía: `vigia-versiones.json`. Pacioli no siembra (su estado viaja en el repo pacioli) y Tailscale tampoco (con estado viejo, a lo sumo repite el «verificado» semanal).
+- Apagar pide confirmación. Cada cambio manda un aviso de escritorio con el script `notify` (`<título>` `<línea>`), o con `notify-send` si no está; `"notify": false` lo apaga.
+
 ## Secretos
 
 Antes de agregar archivos como `.env`, `*.pem` o `credentials`, la app pide confirmación. Agregar todo ofrece dejarlos afuera. Antes de cada push muestra el remoto y los commits, y avisa si tocan archivos así, si el push despliega o si la rama sigue a otra.

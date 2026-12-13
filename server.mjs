@@ -4,11 +4,12 @@ import { execFile, spawn } from 'node:child_process'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { homedir, tmpdir } from 'node:os'
+import { homedir, hostname, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
-import { activateWorktree, createWorkspaceChat, focusTerminal, launchChat, openSessions, openTerminal, removeWorktree, worktrees as orcaWorktrees } from './orca-tab.mjs'
+import { activateWorktree, createWorkspaceChat, focusTerminal, launchChat, listAutomations, openSessions, openTerminal, removeWorktree, setAutomation, worktrees as orcaWorktrees } from './orca-tab.mjs'
+import { alertasConfig, describePlan, desktopNotify, isIgnored, readChoices, resolveAlertas, seed, seedPlan, siblingsOf, writeChoices } from './alertas.mjs'
 import { appendTrail, applyTransition, harnessStateFor, HARNESS_STATES, withIndexState, withUsState, BLOCKER_FILES, blockerIn, branchFor, defaultHidden, DONE_DAYS, DONE_MAX, doneStatuses, fetchMyIssues, fetchProjectStatuses, fetchTransitions, fillPrompt, hiddenFrom, jiraConfig, jiraRows, jiraSections, jiraTargets, pushedIn, rememberStart, sameName, sessionsOf, trailLine, TRANSITION_ID_RE, visibleRows } from './jira.mjs'
 import { buildSnapshot, isTerminal } from './pitwall.mjs'
 import { cachePath } from './state.mjs'
@@ -245,7 +246,8 @@ function readPolicy() {
     worktrees: data?.worktrees ? scoped(data.worktrees) : null,
     tickets: (Array.isArray(data?.tickets) ? data.tickets : []).map((t) => ({ ...scoped(t), dir: t.dir && expandHome(t.dir) })),
     scan: data?.scan?.run ? { ...scoped(data.scan), run: expandHome(data.scan.run) } : null,
-    jira: jiraConfig(data?.jira, expandHome)
+    jira: jiraConfig(data?.jira, expandHome),
+    alertas: alertasConfig(data?.alertas, expandHome)
   }
 }
 
@@ -840,9 +842,9 @@ function botDirs() {
   })
 }
 
-const ORCA = { worktrees: orcaWorktrees, sessions: openSessions, bots: botDirs, focus: focusTerminal, activate: activateWorktree, launchChat, createWorkspaceChat, removeWorktree }
+const ORCA = { worktrees: orcaWorktrees, sessions: openSessions, bots: botDirs, focus: focusTerminal, activate: activateWorktree, launchChat, createWorkspaceChat, removeWorktree, listAutomations, setAutomation }
 
-export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTerminal, orca = ORCA, jiraFetch = fetch, startsFile = cachePath('jira-arranques.json') } = {}) {
+export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTerminal, orca = ORCA, jiraFetch = fetch, startsFile = cachePath('jira-arranques.json'), choicesFile = cachePath('alertas-elegidas.json'), notify = desktopNotify } = {}) {
   const token = process.env.MRG_TOKEN ?? randomBytes(32).toString('base64url')
   // Se lee una sola vez: si el plugin se actualiza, un servidor viejo no debe servir una página que no sabe atender.
   const page = readFileSync(INDEX)
@@ -856,6 +858,102 @@ export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTermi
   const jiraCaches = { open: { state: null, loading: null }, done: { state: null, loading: null } }
   let jiraStatusList = null
   let remoteRefs = null
+
+  // «Alertas en esta compu»: las automatizaciones de la config, resueltas por nombre contra las de esta compu.
+  async function alertasState() {
+    const cfg = readPolicy().alertas
+    let all
+    try {
+      all = await orca.listAutomations()
+    } catch (e) {
+      throw new ActionError(`No pude leer las automatizaciones de Orca: ${e.message}`)
+    }
+    const choices = readChoices(choicesFile)
+    const resolved = resolveAlertas(all, cfg, choices)
+    // La primera vez que un nombre tiene una sola candidata, queda elegida para esta compu.
+    const fresh = resolved.items.filter((i) => i.remember)
+    if (fresh.length) {
+      for (const i of fresh) choices[i.name] = i.auto.id
+      writeChoices(choicesFile, choices)
+    }
+    return { cfg, ...resolved }
+  }
+
+  // Una fila por automatización de la config, en su orden: la de esta compu con su switch, o por qué no hay switch.
+  function alertasView({ cfg, items, ambiguous, missing }) {
+    const rows = cfg.automations.map(({ name }) => {
+      const i = items.find((x) => x.name === name)
+      if (i) {
+        const plan = i.auto.enabled ? null : seedPlan(i, cfg, Date.now(), undefined, siblingsOf(i, items))
+        return { name, status: 'ok', id: i.auto.id, enabled: !!i.auto.enabled, lastRunAt: i.auto.lastRunAt ?? null, nextRunAt: i.auto.nextRunAt ?? null, plan: plan && { ...plan, text: describePlan(plan, cfg.seedHours) } }
+      }
+      const amb = ambiguous.find((x) => x.name === name)
+      if (amb) return { name, status: 'ambiguous', candidates: amb.candidates }
+      return { name, status: 'missing', ignored: missing.find((x) => x.name === name)?.ignored ?? 0 }
+    })
+    const found = rows.filter((r) => r.status === 'ok')
+    return { host: hostname(), seedHours: cfg.seedHours, rows, on: found.filter((r) => r.enabled).length, total: found.length, ambiguous: ambiguous.length }
+  }
+
+  // Prende o apaga UNA automatización de la lista (por nombre).
+  async function alertasSwitch(body) {
+    if (typeof body.on !== 'boolean' || typeof body.name !== 'string') throw new ActionError('Pedido inválido.')
+    // Un clic de más no debe dejarte sin una alerta: apagar exige la confirmación del diálogo.
+    if (!body.on && body.confirm !== true) throw new ActionError('Para apagar una alerta hace falta confirmar.')
+    const s = await alertasState()
+    if (!s.cfg.automations.some((a) => a.name === body.name)) throw new ActionError('Esa automatización no está en la lista de alertas.')
+    const amb = s.ambiguous.find((a) => a.name === body.name)
+    if (amb) throw Object.assign(new ActionError(`Hay más de una «${body.name}»: elegí cuál es la de esta compu.`), { status: 409, extra: { ambiguous: [amb] } })
+    const i = s.items.find((x) => x.name === body.name)
+    if (!i) throw new ActionError(`No encontré «${body.name}» en esta compu.`)
+    if (isIgnored(i.auto.id, s.cfg)) throw new ActionError('Esa es la vieja: no se prende nunca.') // resolveAlertas ya la saca; segunda red
+    let done
+    if (!!i.auto.enabled === body.on) {
+      done = { name: i.name, ok: true, changed: false, text: body.on ? 'Ya estaba prendida.' : 'Ya estaba apagada.' }
+    } else {
+      let text = ''
+      let short = ''
+      let failed = null
+      if (body.on) {
+        // Antes de prender: si lo que sabe esta compu es viejo, el precheck re-avisaría lo que la otra ya avisó.
+        const plan = seedPlan(i, s.cfg, Date.now(), undefined, siblingsOf(i, s.items))
+        if (plan.seed) {
+          try {
+            const dir = seed(plan.files, s.cfg)
+            text = `Sembré ${plan.files.join(', ')} (lo que sabía era de hace ${plan.ageHours} h): no re-avisa lo viejo. Lo anterior quedó en ${dir}.`
+            short = `sembré lo viejo (de hace ${plan.ageHours} h)`
+          } catch (e) {
+            failed = `No la prendí: no pude sembrar (${e.message}).`
+          }
+        } else {
+          text = describePlan(plan, s.cfg.seedHours)
+          short = plan.reason === 'reciente' ? 'sin sembrar (estado reciente)' : plan.reason === 'sin-estado' ? 'el precheck siembra solo' : 'sin sembrar'
+        }
+      }
+      if (!failed) {
+        try {
+          await orca.setAutomation(i.auto.id, body.on)
+        } catch (e) {
+          failed = `${text} No pude ${body.on ? 'prenderla' : 'apagarla'}: ${e.message}`.trim()
+        }
+      }
+      done = failed ? { name: i.name, ok: false, changed: false, text: failed } : { name: i.name, ok: true, changed: true, text: `${body.on ? 'Prendida.' : 'Apagada.'} ${text}`.trim() }
+      if (!failed) await notify(s.cfg.notify, `Alerta ${body.on ? 'prendida' : 'apagada'} en ${hostname()}`, i.name + (short ? `: ${short}` : ''))
+    }
+    return { ...alertasView(await alertasState()), done }
+  }
+
+  async function alertasChoose(body) {
+    const s = await alertasState()
+    const want = s.cfg.automations.find((a) => a.name === body.name)
+    const pick = s.ambiguous.find((a) => a.name === body.name)?.candidates.find((c) => c.id === body.id) ??
+      s.items.find((i) => i.name === body.name && i.auto.id === body.id)?.auto
+    if (!want || !pick || isIgnored(body.id, s.cfg)) throw new ActionError('Esa automatización no es una opción.')
+    const choices = readChoices(choicesFile)
+    choices[want.name] = pick.id
+    writeChoices(choicesFile, choices)
+    return alertasView(await alertasState())
+  }
 
   async function pitwallSnapshot() {
     if (pitwall && Date.now() - pitwall.at < PITWALL_CACHE_MS) return pitwall.data
@@ -1208,6 +1306,7 @@ export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTermi
     lastUse = Date.now()
     if (url.pathname === '/api/ping') return reply(res, 200, { ok: true })
     if (url.pathname === '/api/pitwall') return reply(res, 200, await pitwallSnapshot())
+    if (url.pathname === '/api/alertas') return reply(res, 200, alertasView(await alertasState()))
     if (url.pathname === '/api/jira') return reply(res, 200, await jiraView(q.get('hide')))
     if (url.pathname === '/api/jira-start') return reply(res, 200, await jiraStartPlan(q.get('key'), q.get('repo')))
     if (url.pathname === '/api/jira-transitions') return reply(res, 200, await jiraTransitions(q.get('key')))
@@ -1251,6 +1350,8 @@ export function startServer({ port = 0, idleMs = 0, onIdle, terminal = openTermi
       }
       return reply(res, 200, { ok: true })
     }
+    if (url.pathname === '/api/alertas') return reply(res, 200, await alertasSwitch(body))
+    if (url.pathname === '/api/alertas-elegir') return reply(res, 200, await alertasChoose(body))
     if (url.pathname === '/api/jira-chat') return reply(res, 200, await jiraChat(body))
     if (url.pathname === '/api/jira-open') return reply(res, 200, await jiraOpen(body))
     if (url.pathname === '/api/jira-new') return reply(res, 200, await jiraNewWorkspace(body))

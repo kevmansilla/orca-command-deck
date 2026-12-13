@@ -100,7 +100,7 @@ function el(tag, cls, text) {
   return n
 }
 function answer(status, j) {
-  if (status >= 400) throw Object.assign(new Error((j && j.error) || 'Error'), { sensitive: j && j.sensitive })
+  if (status >= 400) throw Object.assign(new Error((j && j.error) || 'Error'), { sensitive: j && j.sensitive, ambiguous: j && j.ambiguous })
   return j
 }
 // Sin respuesta del servidor: el servicio se reinicia al actualizarse, o el worker del plugin no arrancó.
@@ -1654,6 +1654,143 @@ function setupNotifyToggle() {
     store(NOTIFY_KEY, on)
   }
 }
+// «Alertas en esta compu»: las automatizaciones que avisan por Telegram, cada una con su switch, prendidas en esta compu
+// o en la otra, a mano. El botón del encabezado es el resumen («🚨 alertas 1/8») y abre el desplegable. El servidor las
+// lee con `orca automations list` y las cambia con `edit`, de a una.
+var ALERTAS_POLL_MS = 120000
+var alertas = null
+var alertasError = ''
+var alertasMenu = null
+var alertasBusy = {}
+var alertasNote = {}
+function paintAlertas() {
+  var b = document.getElementById('alertas')
+  if (!alertas && !alertasError) { b.hidden = true; return }
+  b.hidden = false
+  if (alertasError) {
+    b.className = 'bell ojo'
+    b.textContent = '⚠ alertas'
+    b.title = 'Alertas en esta compu: ' + alertasError
+  } else {
+    var a = alertas
+    b.className = 'bell ' + (a.ambiguous ? 'ojo' : a.on ? 'si' : 'no')
+    b.textContent = (a.ambiguous ? '❓' : a.on ? '🚨' : '💤') + ' alertas ' + a.on + '/' + a.total
+    b.title = 'Alertas en esta compu (' + a.host + '): ' + a.on + ' de ' + a.total + ' prendidas' + (a.ambiguous ? '; hay nombres repetidos, elegí cuál' : '') + '. Clic para ver y cambiar cada una.'
+  }
+  if (alertasMenu) fillAlertasMenu()
+}
+function loadAlertas() {
+  return api('/api/alertas').then(function (j) { alertas = j; alertasError = ''; paintAlertas() }, function (e) {
+    if (e.offline && alertas) return // el servicio se está reiniciando: queda lo último
+    alertasError = e.message || 'no pude leerlas'
+    paintAlertas()
+  })
+}
+function closeAlertasMenu() {
+  if (!alertasMenu) return
+  alertasMenu.remove()
+  alertasMenu = null
+}
+function openAlertasMenu() {
+  if (alertasMenu) return closeAlertasMenu() // segundo clic en el botón: lo cierra
+  alertasMenu = el('div', '')
+  alertasMenu.id = 'amenu'
+  alertasMenu.onclick = function (e) { e.stopPropagation() }
+  document.body.appendChild(alertasMenu)
+  fillAlertasMenu()
+  loadAlertas()
+}
+function alertasSub(r) {
+  if (alertasNote[r.name]) return alertasNote[r.name]
+  if (r.status === 'missing') return 'No está en esta compu' + (r.ignored ? ' (solo la vieja, que no se prende nunca).' : '.')
+  if (r.status === 'ambiguous') return 'Hay ' + r.candidates.length + ' con este nombre: elegí cuál es la de esta compu.'
+  var last = r.lastRunAt ? 'Corrió hace ' + short(r.lastRunAt) + '.' : 'Nunca corrió acá.'
+  return r.plan ? last + ' Al prender: ' + r.plan.text : last
+}
+function fillAlertasMenu() {
+  var m = alertasMenu
+  m.textContent = ''
+  var head = el('div', 'ah')
+  head.appendChild(el('b', '', 'Alertas en ' + (alertas ? alertas.host : 'esta compu')))
+  head.appendChild(el('span', '', 'La otra compu tendría que tener apagadas las que prendés acá.'))
+  m.appendChild(head)
+  if (alertasError) m.appendChild(el('div', 'arow-sub warn', alertasError))
+  if (!alertas) { if (!alertasError) m.appendChild(el('div', 'arow-sub', 'Cargando…')); return }
+  alertas.rows.forEach(function (r) {
+    var row = el('div', 'arow' + (r.status === 'ok' ? '' : ' off'))
+    var txt = el('div', 'atext')
+    txt.appendChild(el('div', 'aname', r.name))
+    txt.appendChild(el('div', 'arow-sub', alertasSub(r)))
+    row.appendChild(txt)
+    if (r.status === 'ok') {
+      var sw = el('button', 'switch' + (r.enabled ? ' on' : ''))
+      sw.setAttribute('role', 'switch')
+      sw.setAttribute('aria-checked', String(r.enabled))
+      sw.setAttribute('aria-label', r.name)
+      sw.title = r.enabled ? 'Prendida. Clic para apagar (pide confirmación).' : 'Apagada. Clic para prender en esta compu.'
+      sw.disabled = !!alertasBusy[r.name]
+      sw.onclick = function () { r.enabled ? confirmAlertaOff(r) : switchAlerta(r, true) }
+      row.appendChild(sw)
+    } else if (r.status === 'ambiguous') {
+      var pick = el('button', 'primary', 'Elegir')
+      pick.onclick = function () { chooseAlerta(r) }
+      row.appendChild(pick)
+    }
+    m.appendChild(row)
+  })
+}
+function chooseAlerta(r) {
+  var items = r.candidates.map(function (c) {
+    var li = el('li', 'alt')
+    li.appendChild(el('span', '', (c.enabled ? '● ' : '○ ') + c.id.slice(0, 8) + (c.createdAt ? ' · creada ' + new Date(c.createdAt).toLocaleDateString() : '') + (c.lastRunAt ? ' · corrió hace ' + short(c.lastRunAt) : ' · nunca corrió')))
+    var pick = el('button', 'primary', 'Es esta')
+    pick.onclick = function () {
+      closeModal()
+      send('/api/alertas-elegir', { name: r.name, id: c.id }).then(function (j) { alertas = j; paintAlertas() }, function (e) { toast(e.message) })
+    }
+    li.appendChild(pick)
+    return li
+  })
+  dialog('¿Cuál es «' + r.name + '»?', [{ text: 'Hay más de una con este nombre en esta compu. La que elijas queda guardada acá.' }], items, [{ label: 'Cancelar', safe: true }])
+}
+// Un clic de más no debe dejarte sin una alerta: apagar pide confirmación, con «Cancelar» de foco.
+function confirmAlertaOff(r) {
+  dialog('¿Apagar «' + r.name + '» en ' + alertas.host + '?', [
+    { text: 'Deja de correr en esta compu. Si la otra no la tiene prendida, ese aviso de Telegram no sale de ningún lado.', warn: true }
+  ], [], [
+    { label: 'Apagar', kind: 'danger', run: function () { switchAlerta(r, false) } },
+    { label: 'Cancelar', safe: true }
+  ])
+}
+function switchAlerta(r, on) {
+  alertasBusy[r.name] = true
+  alertasNote[r.name] = on ? 'Prendiendo…' : 'Apagando…'
+  paintAlertas()
+  send('/api/alertas', { name: r.name, on: on, confirm: !on }).then(function (j) {
+    alertas = j
+    alertasError = ''
+    delete alertasBusy[r.name]
+    alertasNote[r.name] = (j.done.ok ? '' : '⚠ ') + j.done.text
+    setTimeout(function () { delete alertasNote[r.name]; if (alertasMenu) fillAlertasMenu() }, 15000)
+    paintAlertas()
+    toast(r.name + ': ' + j.done.text, j.done.ok)
+  }, function (e) {
+    delete alertasBusy[r.name]
+    delete alertasNote[r.name]
+    loadAlertas()
+    toast(e.message || 'No pude cambiarla.')
+  })
+}
+document.getElementById('alertas').onclick = function (e) { e.stopPropagation(); openAlertasMenu() }
+document.addEventListener('click', function (e) {
+  if (alertasMenu && !alertasMenu.contains(e.target) && !document.getElementById('modal').contains(e.target)) closeAlertasMenu()
+})
+document.addEventListener('keydown', function (e) {
+  var modal = document.getElementById('modal')
+  if (e.key === 'Escape' && alertasMenu && !(modal.style.display && modal.style.display !== 'none')) closeAlertasMenu()
+})
+loadAlertas()
+setInterval(function () { if (!document.hidden) loadAlertas() }, ALERTAS_POLL_MS)
 setInterval(paintLive, 1000)
 load(true)
 setInterval(function () { if (!document.hidden) load(false) }, POLL_MS)
